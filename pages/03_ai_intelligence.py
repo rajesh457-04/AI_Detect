@@ -1,7 +1,8 @@
 import streamlit as st
 import pandas as pd
 import plotly.express as px
-from utils.data_store import get_all_detections
+from utils.db import get_all_detections
+from utils.species_profiles import get_profile, is_off_schedule
 
 st.set_page_config(page_title="AI Intelligence", page_icon="🧠", layout="wide")
 
@@ -176,6 +177,15 @@ def show_intelligence():
     st.subheader("AI Insights")
     with st.expander("🤖 AI Generated Insights", expanded=True):
         st.markdown(f"- **{most_species.capitalize()}** is the most frequent intruder.")
+        
+        profile = get_profile(most_species)
+        st.info(f"🛡️ **Deterrent Recommendation for {most_species.capitalize()}:** {profile.get('deterrent', 'Unknown')}  \n**Typical Group Size:** {profile.get('typical_group', 'Unknown')}")
+        
+        if 'animal_name' in df.columns and 'hour' in df.columns and not df.empty:
+            valid_rows = df.dropna(subset=['animal_name', 'hour'])
+            off_sched_count = sum(valid_rows.apply(lambda r: is_off_schedule(r['animal_name'], int(r['hour'])), axis=1))
+            st.metric("Off-Schedule Detections", off_sched_count, delta="Elevated Threat", delta_color="inverse")
+
         
         if 'hour' in df.columns and not df.empty:
             valid_hours_2 = df.dropna(subset=['hour'])

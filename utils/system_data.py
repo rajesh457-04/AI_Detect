@@ -1,36 +1,21 @@
 import streamlit as st
 import pandas as pd
 import os
-from utils.data_store import COLUMNS, FIELD_COLUMNS, CAMERA_COLUMNS, DATA_FILE, FIELDS_FILE, CAMERAS_FILE
+from utils.db import get_all_detections, get_all_fields, get_all_cameras
 
 # --- 1. Data Loader Functions ---
 
 @st.cache_data(ttl=60) # Cache for 60 seconds to avoid stale data while allowing performance
 def load_detection_logs():
-    if not os.path.exists(DATA_FILE):
-        return pd.DataFrame(columns=COLUMNS)
-    try:
-        return pd.read_csv(DATA_FILE)
-    except Exception:
-        return pd.DataFrame(columns=COLUMNS)
+    return get_all_detections()
 
 @st.cache_data(ttl=60)
 def load_fields():
-    if not os.path.exists(FIELDS_FILE):
-        return pd.DataFrame(columns=FIELD_COLUMNS)
-    try:
-        return pd.read_csv(FIELDS_FILE)
-    except Exception:
-        return pd.DataFrame(columns=FIELD_COLUMNS)
+    return get_all_fields()
 
 @st.cache_data(ttl=60)
 def load_cameras():
-    if not os.path.exists(CAMERAS_FILE):
-        return pd.DataFrame(columns=CAMERA_COLUMNS)
-    try:
-        return pd.read_csv(CAMERAS_FILE)
-    except Exception:
-        return pd.DataFrame(columns=CAMERA_COLUMNS)
+    return get_all_cameras()
 
 # --- 2. Event Filtering Functions ---
 

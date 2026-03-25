@@ -2,6 +2,42 @@ import streamlit as st
 import pandas as pd
 import datetime
 from utils.system_data import load_detection_logs
+from utils.db import resolve_alert
+
+def inject_alarm_js(severity="High"):
+    if severity == "Critical":
+        freq1, freq2, reps = 880, 440, 6
+    elif severity == "High":
+        freq1, freq2, reps = 660, 330, 4
+    else:
+        freq1, freq2, reps = 440, 220, 2
+
+    html_code = f"""
+    <iframe allow="autoplay" style="width:0;height:0;border:none;" srcdoc="
+        <html>
+        <body>
+        <script>
+            const ctx = new (window.AudioContext || window.webkitAudioContext)();
+            let time = ctx.currentTime;
+            for (let i = 0; i < {reps}; i++) {{
+                const osc = ctx.createOscillator();
+                const gain = ctx.createGain();
+                osc.connect(gain);
+                gain.connect(ctx.destination);
+                osc.type = 'square';
+                osc.frequency.setValueAtTime({freq1}, time + i * 0.4);
+                osc.frequency.setValueAtTime({freq2}, time + i * 0.4 + 0.2);
+                gain.gain.setValueAtTime(0.3, time + i * 0.4);
+                gain.gain.setValueAtTime(0, time + i * 0.4 + 0.35);
+                osc.start(time + i * 0.4);
+                osc.stop(time + i * 0.4 + 0.4);
+            }}
+        </script>
+        </body>
+        </html>
+    "></iframe>
+    """
+    st.markdown(html_code, unsafe_allow_html=True)
 
 st.set_page_config(page_title="Wildlife Alerts", page_icon="🚨", layout="wide")
 
@@ -24,6 +60,7 @@ def get_severity(row):
         return "Low"
 
 def show_alerts():
+    alarm_enabled = st.sidebar.toggle("Alarm Sound", value=True, key="alarm_on")
     # 1. Page Header
     st.title("🚨 Wildlife Alert & Incident Management")
     st.subheader("Real-time threat monitoring for agricultural protection")
@@ -76,6 +113,11 @@ def show_alerts():
         st.subheader("Critical Intrusion Alerts")
         if 'threat_level' in df.columns:
             critical_df = df[df['threat_level'] == 'High'].sort_values('timestamp_dt', ascending=False)
+            
+            unresolved = critical_df[critical_df.get('alert_status', 'Unresolved') == 'Unresolved']
+            if alarm_enabled and not unresolved.empty:
+                inject_alarm_js("Critical")
+                
             if not critical_df.empty:
                 for _, row in critical_df.head(5).iterrows():
                     animal = row.get('animal_name', 'Unknown')
@@ -85,9 +127,21 @@ def show_alerts():
                     dur = row.get('duration_sec', 'N/A')
                     ts = row.get('timestamp', 'N/A')
                     sev = row.get('Severity', 'High')
+                    status = row.get('alert_status', 'Unresolved')
                     
                     msg = f"**{animal}** | Field: {field} | Track ID: {trk_id} | Conf: {conf:.2f} | Dur: {dur}s | {ts} | **Sev: {sev}**"
-                    st.error(msg)
+                    
+                    c1, c2 = st.columns([4, 1])
+                    with c1:
+                        if status == 'Unresolved':
+                            st.error(msg)
+                        else:
+                            st.success(msg + " (Resolved)")
+                    with c2:
+                        if status == 'Unresolved':
+                            if st.button("Resolve", key=f"res_{ts}"):
+                                resolve_alert(ts)
+                                st.rerun()
             else:
                 st.success("No critical intrusions at the moment.")
 

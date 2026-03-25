@@ -9,9 +9,11 @@ import threading
 import time
 from PIL import Image
 from utils.model_loader import load_model
-from utils.data_store import add_detection, clear_detection_history
+from utils.db import add_detection, clear_detection_history
+from utils.detection_engine import process_frame
 from utils.threat_mapping import get_threat_level
 from utils.system_data import load_cameras
+from config import MODEL_PATH, CONF_THRESHOLD
 
 try:
     import av
@@ -33,7 +35,7 @@ def is_valid_detection(animal_name, confidence, base_threshold):
 class WebRTCProcessor:
     """Video logic processor for streamlit-webrtc"""
     def __init__(self):
-        self.model = load_model("models/best.pt")
+        self.model = load_model(MODEL_PATH)
         self.frame_count = 0
         
         self.active_tracks = {}
@@ -52,7 +54,7 @@ class WebRTCProcessor:
         self.active_cam_id = "CAM-UNK"
         self.active_field_id = "FLD-UNK"
         self.active_field_name = "Default Zone"
-        self.base_conf = 0.60
+        self.base_conf = CONF_THRESHOLD
         self.tracking_enabled = True
         self.frame_skip = 5
         
@@ -66,94 +68,57 @@ class WebRTCProcessor:
                 
             current_vid_time = self.frame_count / 30.0 # Approx 30 fps
             
-            try:
-                if self.tracking_enabled:
-                    results = self.model.track(img, conf=0.15, persist=True)
-                else:
-                    results = self.model(img, conf=0.15)
-            except Exception:
-                results = self.model(img, conf=0.15)
-                
-            annotated_frame = img.copy()
-            boxes = results[0].boxes
+            annotated_frame, valid_detections, all_boxes = process_frame(
+                self.model, img, self.base_conf, self.tracking_enabled, self.frame_count)
             
             current_active_ids_set = set()
             high_risk_now = 0
             alert_active = False
             last_alert_str = ""
             
-            for box in boxes:
-                cls_id = int(box.cls[0])
-                if cls_id >= len(self.model.names): continue
-                animal_name = self.model.names[cls_id]
-                conf = float(box.conf[0])
-                threat = get_threat_level(animal_name)
+            for det in valid_detections:
+                animal_name = det["name"]
+                conf = det["conf"]
+                threat = det["threat"]
+                track_id = det["track_id"]
+                cx = det["cx"]
+                cy = det["cy"]
                 
-                is_valid = is_valid_detection(animal_name, conf, self.base_conf)
-                coords = box.xyxy[0].cpu().numpy().astype(int)
-                x1, y1, x2, y2 = coords
-                cx = (x1 + x2) // 2
-                cy = (y1 + y2) // 2
-                track_id = int(box.id[0]) if (box.id is not None) else None
+                if threat == "High":
+                    high_risk_now += 1
+                    alert_active = True
+                    last_alert_str = f"**{animal_name}** | Camera ID: {self.active_cam_id} | Field ID: {self.active_field_id}"
                 
-                if is_valid:
-                    if threat == "High":
-                        high_risk_now += 1
-                        color = (0, 0, 255)
-                        alert_active = True
-                        last_alert_str = f"**{animal_name}** | Camera ID: {self.active_cam_id} | Field ID: {self.active_field_id}"
-                    elif threat == "Medium": color = (0, 165, 255)
-                    else: color = (0, 255, 0)
-                    
-                    thick = 3
-                    display_label = f"{animal_name} | {conf:.2f}"
-                    
-                    if track_id is not None:
-                        current_active_ids_set.add(track_id)
-                        if track_id not in self.active_tracks:
-                            self.active_tracks[track_id] = {
-                                "animal": animal_name, "first_seen": current_vid_time,
-                                "last_cx": cx, "last_cy": cy, "direction": "Static",
-                                "highest_conf": conf, "threat": threat
-                            }
-                        else:
-                            t_info = self.active_tracks[track_id]
-                            if conf > t_info["highest_conf"]: t_info["highest_conf"] = conf
-                            dx = cx - t_info["last_cx"]
-                            dy = cy - t_info["last_cy"]
-                            if abs(dx) > 2 or abs(dy) > 2:
-                                if abs(dx) > abs(dy): t_info["direction"] = "East" if dx > 0 else "West"
-                                else: t_info["direction"] = "South" if dy > 0 else "North"
-                            t_info["last_cx"] = cx
-                            t_info["last_cy"] = cy
-                            
+                if track_id is not None:
+                    current_active_ids_set.add(track_id)
+                    if track_id not in self.active_tracks:
+                        self.active_tracks[track_id] = {
+                            "animal": animal_name, "first_seen": current_vid_time,
+                            "last_cx": cx, "last_cy": cy, "direction": "Static",
+                            "highest_conf": conf, "threat": threat
+                        }
+                    else:
                         t_info = self.active_tracks[track_id]
-                        duration = current_vid_time - t_info["first_seen"]
-                        display_label = f"{animal_name} | ID: {track_id} | {conf:.2f} | {t_info['direction']}"
+                        if conf > t_info["highest_conf"]: t_info["highest_conf"] = conf
+                        dx = cx - t_info["last_cx"]
+                        dy = cy - t_info["last_cy"]
+                        if abs(dx) > 2 or abs(dy) > 2:
+                            if abs(dx) > abs(dy): t_info["direction"] = "East" if dx > 0 else "West"
+                            else: t_info["direction"] = "South" if dy > 0 else "North"
+                        t_info["last_cx"] = cx
+                        t_info["last_cy"] = cy
                         
-                        if duration > 5.0 and track_id not in self.logged_tracks:
-                            self.logged_tracks.add(track_id)
-                            ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                            log_entry = {
-                                "timestamp": ts, "animal_name": animal_name, "confidence": round(t_info["highest_conf"], 2),
-                                "threat_level": threat, "source": "Live Webcam", "camera_id": self.active_cam_id,
-                                "alert_status": "Unresolved", "tracking_id": track_id, "entry_time": t_info["first_seen"],
-                                "duration_sec": round(duration, 2), "field_name": self.active_field_name,
-                                "direction": t_info["direction"], "field_id": self.active_field_id
-                            }
-                            add_detection(
-                                animal_name, round(t_info["highest_conf"], 2), threat, "Live Webcam", 
-                                self.active_cam_id, "Unresolved", True, track_id, t_info["first_seen"], round(duration, 2), 
-                                "WebRTC Stream", self.active_field_id, t_info["direction"]
-                            )
-
-                else:
-                    color = (192, 192, 192)
-                    thick = 1
-                    display_label = f"{animal_name} {conf:.2f} (Filtered)"
-                
-                cv2.rectangle(annotated_frame, (x1, y1), (x2, y2), color, thick)
-                cv2.putText(annotated_frame, display_label, (x1, y1-10), cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2)
+                    t_info = self.active_tracks[track_id]
+                    duration = current_vid_time - t_info["first_seen"]
+                    
+                    if duration > 5.0 and track_id not in self.logged_tracks:
+                        self.logged_tracks.add(track_id)
+                        ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                        add_detection(
+                            animal_name, round(t_info["highest_conf"], 2), threat, "Live Webcam", 
+                            self.active_cam_id, "Unresolved", True, track_id, t_info["first_seen"], round(duration, 2), 
+                            "WebRTC Stream", self.active_field_id, t_info["direction"]
+                        )
                 
             with self.lock:
                 self.current_active_ids = len(current_active_ids_set)
@@ -218,95 +183,67 @@ def process_stream(model, source, active_cam_id, active_field_id, active_field_n
         
         if frame_count % frame_skip == 0:
             current_vid_time = frame_count / fps
-            try:
-                if tracking_enabled:
-                    results = model.track(frame, conf=0.15, persist=True)
-                else:
-                    results = model(frame, conf=0.15)
-            except Exception:
-                results = model(frame, conf=0.15)
-                
-            annotated_frame = frame.copy()
-            boxes = results[0].boxes
+            
+            base_conf = st.session_state.get('conf_threshold', CONF_THRESHOLD)
+            annotated_frame, valid_detections, all_boxes = process_frame(
+                model, frame, base_conf, tracking_enabled, frame_count)
             
             current_active_ids = set()
             high_risk_now = 0
             alert_active = False
             last_alert_str = ""
             
-            for box in boxes:
-                cls_id = int(box.cls[0])
-                animal_name = model.names[cls_id]
-                conf = float(box.conf[0])
-                threat = get_threat_level(animal_name)
+            for det in valid_detections:
+                animal_name = det["name"]
+                conf = det["conf"]
+                threat = det["threat"]
+                track_id = det["track_id"]
+                cx = det["cx"]
+                cy = det["cy"]
                 
-                base_conf = st.session_state.get('conf_threshold', 0.60)
-                is_valid = is_valid_detection(animal_name, conf, base_conf)
+                if threat == "High":
+                    high_risk_now += 1
+                    alert_active = True
+                    last_alert_str = f"**{animal_name}** | Camera ID: {active_cam_id} | Field ID: {active_field_id}"
                 
-                coords = box.xyxy[0].cpu().numpy().astype(int)
-                x1, y1, x2, y2 = coords
-                cx = (x1 + x2) // 2
-                cy = (y1 + y2) // 2
-                track_id = int(box.id[0]) if (box.id is not None) else None
-                
-                if is_valid:
-                    if threat == "High":
-                        high_risk_now += 1
-                        color = (0, 0, 255)
-                        alert_active = True
-                        last_alert_str = f"**{animal_name}** | Camera ID: {active_cam_id} | Field ID: {active_field_id}"
-                    elif threat == "Medium": color = (0, 165, 255)
-                    else: color = (0, 255, 0)
-                    
-                    thick = 3
-                    display_label = f"{animal_name} | {conf:.2f}"
-                    
-                    if track_id is not None:
-                        current_active_ids.add(track_id)
-                        if track_id not in active_tracks:
-                            active_tracks[track_id] = {
-                                "animal": animal_name, "first_seen": current_vid_time,
-                                "last_cx": cx, "last_cy": cy, "direction": "Static",
-                                "highest_conf": conf, "threat": threat
-                            }
-                        else:
-                            t_info = active_tracks[track_id]
-                            if conf > t_info["highest_conf"]: t_info["highest_conf"] = conf
-                            dx = cx - t_info["last_cx"]
-                            dy = cy - t_info["last_cy"]
-                            if abs(dx) > 2 or abs(dy) > 2:
-                                if abs(dx) > abs(dy): t_info["direction"] = "East" if dx > 0 else "West"
-                                else: t_info["direction"] = "South" if dy > 0 else "North"
-                            t_info["last_cx"] = cx
-                            t_info["last_cy"] = cy
-                            
+                if track_id is not None:
+                    current_active_ids.add(track_id)
+                    if track_id not in active_tracks:
+                        active_tracks[track_id] = {
+                            "animal": animal_name, "first_seen": current_vid_time,
+                            "last_cx": cx, "last_cy": cy, "direction": "Static",
+                            "highest_conf": conf, "threat": threat
+                        }
+                    else:
                         t_info = active_tracks[track_id]
-                        duration = current_vid_time - t_info["first_seen"]
-                        display_label = f"{animal_name} | ID: {track_id} | {conf:.2f} | {t_info['direction']}"
+                        if conf > t_info["highest_conf"]: t_info["highest_conf"] = conf
+                        dx = cx - t_info["last_cx"]
+                        dy = cy - t_info["last_cy"]
+                        if abs(dx) > 2 or abs(dy) > 2:
+                            if abs(dx) > abs(dy): t_info["direction"] = "East" if dx > 0 else "West"
+                            else: t_info["direction"] = "South" if dy > 0 else "North"
+                        t_info["last_cx"] = cx
+                        t_info["last_cy"] = cy
                         
-                        if duration > 5.0 and track_id not in logged_tracks:
-                            logged_tracks.add(track_id)
-                            ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                            log_entry = {
-                                "timestamp": ts, "animal_name": animal_name, "confidence": round(t_info["highest_conf"], 2),
-                                "threat_level": threat, "source": source_type, "camera_id": active_cam_id,
-                                "alert_status": "Unresolved", "tracking_id": track_id, "entry_time": t_info["first_seen"],
-                                "duration_sec": round(duration, 2), "field_name": active_field_name,
-                                "direction": t_info["direction"], "field_id": active_field_id
-                            }
-                            add_detection(
-                                animal_name, round(t_info["highest_conf"], 2), threat, source_type, 
-                                active_cam_id, "Unresolved", True, track_id, t_info["first_seen"], round(duration, 2), 
-                                "Video Stream", active_field_id, t_info["direction"]
-                            )
-                            video_detailed_log.append(log_entry)
-                else:
-                    color = (192, 192, 192)
-                    thick = 1
-                    display_label = f"{animal_name} {conf:.2f} (Filtered)"
-                
-                cv2.rectangle(annotated_frame, (x1, y1), (x2, y2), color, thick)
-                cv2.putText(annotated_frame, display_label, (x1, y1-10), cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2)
+                    t_info = active_tracks[track_id]
+                    duration = current_vid_time - t_info["first_seen"]
+                    
+                    if duration > 5.0 and track_id not in logged_tracks:
+                        logged_tracks.add(track_id)
+                        ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                        log_entry = {
+                            "timestamp": ts, "animal_name": animal_name, "confidence": round(t_info["highest_conf"], 2),
+                            "threat_level": threat, "source": source_type, "camera_id": active_cam_id,
+                            "alert_status": "Unresolved", "tracking_id": track_id, "entry_time": t_info["first_seen"],
+                            "duration_sec": round(duration, 2), "field_name": active_field_name,
+                            "direction": t_info["direction"], "field_id": active_field_id
+                        }
+                        add_detection(
+                            animal_name, round(t_info["highest_conf"], 2), threat, source_type, 
+                            active_cam_id, "Unresolved", True, track_id, t_info["first_seen"], round(duration, 2), 
+                            "Video Stream", active_field_id, t_info["direction"]
+                        )
+                        video_detailed_log.append(log_entry)
                 
             annotated_rgb = cv2.cvtColor(annotated_frame, cv2.COLOR_BGR2RGB)
             st_frame.image(annotated_rgb, caption=f"Active Stream: {source_type}", channels="RGB", use_container_width=True)
@@ -351,8 +288,8 @@ def show_live_detection():
         ["Upload Image", "Upload Video", "Live Webcam"]
     )
 
-    model = load_model("models/best.pt")
-    base_conf = st.session_state.get('conf_threshold', 0.60)
+    model = load_model(MODEL_PATH)
+    base_conf = st.session_state.get('conf_threshold', CONF_THRESHOLD)
     st.caption(f"Current Base Confidence Threshold: **{base_conf}** (Adjust in System Settings)")
 
     cameras_df = load_cameras()

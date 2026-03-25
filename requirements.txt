@@ -5,3 +5,9 @@ pandas
 numpy
 pillow
 streamlit-webrtc
+
+groq
+google-generativeai
+python-dotenv
+SQLAlchemy
+prophet

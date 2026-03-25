@@ -2,6 +2,7 @@ import streamlit as st
 import pandas as pd
 import plotly.express as px
 from utils.system_data import load_detection_logs
+from utils.forecaster import weighted_hourly_forecast, get_risk_score
 
 st.set_page_config(page_title="Intrusion Prediction", page_icon="🔮", layout="wide")
 
@@ -51,8 +52,13 @@ def show_prediction():
             # Fallback to field with most detections period if no High risk exists yet
             high_risk_field = df['field_id'].value_counts().idxmax()
 
+    forecast_df = weighted_hourly_forecast(df)
+    risk = get_risk_score(df)
+
     # --- Section 9: Prediction Summary Panel ---
     st.subheader("Prediction Overview")
+    st.metric("Tonight's Risk Score", f"{risk['score']}/100", delta=risk['label'], delta_color="inverse")
+    
     c1, c2, c3 = st.columns(3)
     
     with c1:
@@ -93,21 +99,17 @@ def show_prediction():
     # --- Section 7: Intrusion Probability Chart ---
     st.subheader("Intrusion Probability Forecast")
     
-    # Calculate simple probability distribution based on historical hour frequency
-    total_events = len(df)
-    hour_dist['Probability (%)'] = (hour_dist['Number of Detections'] / total_events) * 100
+    forecast_df["color"] = forecast_df["confidence"].map({"High":"red","Medium":"orange","Low":"green"})
     
-    fig_prob = px.line(
-        hour_dist,
-        x="Hour of Day",
-        y="Probability (%)",
+    fig_prob = px.bar(
+        forecast_df,
+        x="hour",
+        y="predicted_intrusions",
         title="Predicted Intrusion Probability across 24 Hours",
-        markers=True,
-        line_shape="spline"
+        color="color",
+        color_discrete_map="identity"
     )
-    fig_prob.update_traces(line_color="#ff4b4b", marker=dict(size=8, color="white", line=dict(width=2, color="#ff4b4b")))
     fig_prob.update_xaxes(tickmode='linear', tick0=0, dtick=1)
-    fig_prob.update_yaxes(range=[0, max(hour_dist['Probability (%)']) + 10])
     st.plotly_chart(fig_prob, use_container_width=True)
 
     st.markdown("---")

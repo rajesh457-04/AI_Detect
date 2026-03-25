@@ -1,6 +1,6 @@
 import streamlit as st
 import pandas as pd
-from utils.data_store import (
+from utils.db import (
     add_field, update_field, delete_field,
     add_camera, update_camera_status, delete_camera
 )

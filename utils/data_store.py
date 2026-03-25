@@ -47,30 +47,25 @@ def clear_detection_history():
     initialize_data_store()
     return True
 
+_last_detection_time = {}
+
+def _check_cooldown(animal_name, cooldown_sec):
+    import time
+    now = time.time()
+    last = _last_detection_time.get(animal_name, 0)
+    if now - last < cooldown_sec:
+        return False  # still in cooldown
+    _last_detection_time[animal_name] = now
+    return True
+
 # Modified for standard detections if needed, though live monitoring uses custom append
 def add_detection(animal_name, confidence, threat_level, source, camera_id="CAM-01", alert_status="Unresolved", check_cooldown=False, cooldown=0, tracking_id=None, duration=0.0, field_name="Unknown", field_id="FLD-UNK", direction="Unknown"):
     initialize_data_store()
     current_time = datetime.now()
     
     if check_cooldown and cooldown > 0:
-        try:
-            if os.path.exists(DATA_FILE):
-                df = pd.read_csv(DATA_FILE)
-                if not df.empty and "animal_name" in df.columns and "timestamp" in df.columns:
-                    same_animal_df = df[df["animal_name"] == animal_name]
-                    if not same_animal_df.empty:
-                        last_ts_str = same_animal_df.iloc[-1]["timestamp"]
-                        try:
-                            last_time = pd.to_datetime(last_ts_str)
-                        except:
-                            last_time = None
-                        
-                        if last_time is not None:
-                            delta = (current_time - last_time).total_seconds()
-                            if delta < cooldown:
-                                return False
-        except Exception as e:
-            pass
+        if not _check_cooldown(animal_name, cooldown):
+            return False
 
     new_data = {
         "timestamp": current_time.strftime("%Y-%m-%d %H:%M:%S"), 

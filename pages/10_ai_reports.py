@@ -4,6 +4,44 @@ import plotly.express as px
 from datetime import datetime, timedelta
 from utils.system_data import load_detection_logs, load_fields, load_cameras
 
+def generate_gemini_summary(df, report_type="daily"):
+    import google.generativeai as genai
+    from config import GEMINI_API_KEY
+    import json
+    
+    if not GEMINI_API_KEY:
+        return "Add GEMINI_API_KEY to .env (free at aistudio.google.com)"
+    
+    genai.configure(api_key=GEMINI_API_KEY)
+    model = genai.GenerativeModel("gemini-2.5-flash")
+    
+    # Build compact stats for context
+    stats = {
+        "total": len(df),
+        "high_risk": len(df[df["threat_level"]=="High"]) if "threat_level" in df.columns else 0,
+        "species": df["animal_name"].value_counts().head(5).to_dict() if "animal_name" in df.columns else {},
+        "fields": df["field_id"].value_counts().to_dict() if "field_id" in df.columns else {},
+        "period": report_type
+    }
+    
+    prompt = f"""You are an agricultural wildlife protection AI.
+Write a professional {report_type} farm protection report based on this data:
+{json.dumps(stats)}
+
+Include:
+1. Executive summary (2 sentences)
+2. Key threats identified
+3. Top 3 recommended actions for the farmer
+4. Risk outlook for next 24 hours
+
+Keep it practical, under 200 words."""
+    
+    try:
+        response = model.generate_content(prompt)
+        return response.text
+    except Exception as e:
+        return f"Report generation failed: {e}"
+
 st.set_page_config(page_title="AI Reports", page_icon="📝", layout="wide")
 
 def show_reports():
@@ -58,6 +96,11 @@ def show_reports():
         c2.metric("High Risk Intrusions", d_high_risk)
         c3.metric("Most Frequent Species", d_most_freq_animal)
         c4.metric("Most Active Field", d_most_active_field)
+        
+        if st.button("Generate AI Summary", key="daily_ai_summary"):
+            with st.spinner("Generating AI Narrative..."):
+                res = generate_gemini_summary(daily_df, "daily")
+                st.info(res)
 
     st.markdown("---")
 
@@ -83,6 +126,11 @@ def show_reports():
             w_danger_animal = weekly_df['animal_name'].mode()[0] if not weekly_df['animal_name'].empty else "N/A"
 
         st.info(f"**This Week's Snapshot:** Total detections: {w_total} | Peak intrusion day: {w_peak_day} | Most dangerous species: {w_danger_animal}")
+        
+        if st.button("Generate AI Summary", key="weekly_ai_summary"):
+            with st.spinner("Generating AI Narrative..."):
+                res = generate_gemini_summary(weekly_df, "weekly")
+                st.info(res)
 
     st.markdown("---")
 

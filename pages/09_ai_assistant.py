@@ -5,54 +5,53 @@ from utils.system_data import load_detection_logs, load_fields, load_cameras
 st.set_page_config(page_title="AI Farm Assistant", page_icon="🤖", layout="wide")
 
 def process_question(question, d_df, f_df, c_df):
-    question = question.lower()
+    from groq import Groq
+    import json
+    from config import GROQ_API_KEY
     
-    if "animal" in question or "species" in question or "common" in question:
-        if not d_df.empty and 'animal_name' in d_df.columns:
-            most_freq = d_df['animal_name'].mode()
-            if not most_freq.empty:
-                return f"Based on historical telemetry, **{most_freq[0]}** is the most frequent species detected across your farm."
-        return "I couldn't find enough wildlife data to determine the most common animal."
+    if not GROQ_API_KEY:
+        return "GROQ_API_KEY not set. Get your free key at console.groq.com and add to .env"
+    
+    # Build data summary to pass as context
+    summary = {}
+    if not d_df.empty:
+        summary["total_detections"] = len(d_df)
+        summary["species"] = d_df["animal_name"].value_counts().head(5).to_dict() if "animal_name" in d_df.columns else {}
+        summary["threat_counts"] = d_df["threat_level"].value_counts().to_dict() if "threat_level" in d_df.columns else {}
+        summary["most_active_field"] = d_df["field_id"].mode()[0] if "field_id" in d_df.columns and not d_df.empty else "Unknown"
+        if "timestamp" in d_df.columns:
+            d_df["_dt"] = pd.to_datetime(d_df["timestamp"], errors="coerce")
+            peak = d_df["_dt"].dt.hour.mode()
+            summary["peak_hour"] = int(peak[0]) if not peak.empty else 0
+    
+    client = Groq(api_key=GROQ_API_KEY)
+    
+    system_prompt = """You are AgroShield's farm wildlife intelligence assistant.
+You help farmers understand wildlife intrusion data and protect their crops.
+Always answer using the specific numbers from the farm data provided.
+Be concise, practical, and focus on actionable advice.
+If data is insufficient, say so clearly."""
+    
+    user_message = f"""Farm data summary:
+{json.dumps(summary, indent=2)}
 
-    elif "field" in question or "dangerous" in question or "risk" in question:
-        if not d_df.empty and 'field_id' in d_df.columns:
-            field_counts = d_df['field_id'].value_counts()
-            if not field_counts.empty:
-                top_field_id = field_counts.idxmax()
-                # Map field_id to name if possible
-                f_name = top_field_id
-                if not f_df.empty and 'field_id' in f_df.columns:
-                    match_f = f_df[f_df['field_id'] == top_field_id]
-                    if not match_f.empty:
-                        f_name = f"{match_f.iloc[0]['field_name']} ({top_field_id})"
-                return f"**Field {f_name}** currently holds the highest volume of wildlife intrusion events."
-        return "I don't have enough data to identify the most dangerous field zone."
+Fields registered: {len(f_df)} | Cameras: {len(c_df)}
 
-    elif "camera" in question or "active" in question or "detect" in question:
-        if not d_df.empty and 'camera_id' in d_df.columns:
-            cam_counts = d_df['camera_id'].value_counts()
-            if not cam_counts.empty:
-                top_cam_id = cam_counts.idxmax()
-                # Map camera_id to name if possible
-                c_name = top_cam_id
-                if not c_df.empty and 'camera_id' in c_df.columns:
-                    match_c = c_df[c_df['camera_id'] == top_cam_id]
-                    if not match_c.empty:
-                        c_name = f"{match_c.iloc[0]['camera_name']} ({top_cam_id})"
-                return f"**Camera {c_name}** has processed the highest number of continuous detection triggers."
-        return "I can't determine the most active IoT camera from the current logs."
-
-    elif "time" in question or "when" in question or "hour" in question or "peak" in question:
-        if not d_df.empty and 'timestamp' in d_df.columns:
-            d_df['datetime'] = pd.to_datetime(d_df['timestamp'], errors='coerce')
-            d_df_clean = d_df.dropna(subset=['datetime'])
-            if not d_df_clean.empty:
-                peak_hour = d_df_clean['datetime'].dt.hour.mode()[0]
-                return f"Historical activity graphs indicate a peak intrusion window between **{peak_hour:02d}:00 and {(peak_hour+1):02d}:00**."
-        return "Detections lack accurate timestamp data to compute a peak intrusion hour."
-
-    else:
-        return "I specialize in querying Farm Intrusion telemetry. Try asking about 'animals', 'fields', 'cameras', or 'time'!"
+Farmer's question: {question}"""
+    
+    try:
+        response = client.chat.completions.create(
+            model="llama-3.3-70b-versatile",
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_message}
+            ],
+            max_tokens=400,
+            temperature=0.3
+        )
+        return response.choices[0].message.content
+    except Exception as e:
+        return f"Assistant temporarily unavailable: {str(e)}"
 
 
 def show_assistant():
@@ -85,16 +84,10 @@ def show_assistant():
     user_query = st.chat_input("Ask about your farm activity...")
 
     if user_query:
-        # Display user message
         st.session_state.messages.append({"role": "user", "content": user_query})
-        with st.chat_message("user"):
-            st.markdown(user_query)
-
-        # Generate & Display Assistant Response
-        with st.chat_message("assistant"):
-            response = process_question(user_query, d_df, f_df, c_df)
-            st.success(response)
+        response = process_question(user_query, d_df, f_df, c_df)
         st.session_state.messages.append({"role": "assistant", "content": response})
+        st.rerun()
 
     st.markdown("---")
 
